@@ -572,6 +572,13 @@ const storageService = {
           dismissed_comment_date: null
         };
         localStorage.setItem(LOCAL_STORAGE_KEYS.HABITS, JSON.stringify(habits));
+      } else if (habitIndex !== -1 && comment !== undefined && !comment.trim()) {
+        const todayStr = new Date().toLocaleDateString('en-CA');
+        habits[habitIndex] = {
+          ...habits[habitIndex],
+          dismissed_comment_date: date > todayStr ? date : todayStr
+        };
+        localStorage.setItem(LOCAL_STORAGE_KEYS.HABITS, JSON.stringify(habits));
       }
 
       return status;
@@ -598,15 +605,18 @@ const storageService = {
       const habitStatuses = statuses
         .filter(s => String(s.habit) === String(habitId) && s.comment)
         .sort((a, b) => (b.date > a.date ? 1 : -1));
-      if (habitStatuses.length > 0) {
-        const habitIdx = habits.findIndex(h => String(h.id) === String(habitId));
-        if (habitIdx !== -1) {
-          habits[habitIdx] = {
-            ...habits[habitIdx],
-            dismissed_comment_date: habitStatuses[0].date
-          };
-          localStorage.setItem(LOCAL_STORAGE_KEYS.HABITS, JSON.stringify(habits));
-        }
+      const todayStr = new Date().toLocaleDateString('en-CA');
+      let targetDate = todayStr;
+      if (habitStatuses.length > 0 && habitStatuses[0].date > todayStr) {
+        targetDate = habitStatuses[0].date;
+      }
+      const habitIdx = habits.findIndex(h => String(h.id) === String(habitId));
+      if (habitIdx !== -1) {
+        habits[habitIdx] = {
+          ...habits[habitIdx],
+          dismissed_comment_date: targetDate
+        };
+        localStorage.setItem(LOCAL_STORAGE_KEYS.HABITS, JSON.stringify(habits));
       }
       return { status: 'cleared' };
     }

@@ -2442,6 +2442,21 @@ const App = () => {
       setShowQuantityModal(false);
       setQuantityModalData(null);
       setQuantityValue(null);
+
+      if (!commentValue || !commentValue.trim()) {
+        setHabitsData(prevHabits => prevHabits.map(h => {
+          if (h.id === habitId) {
+            return {
+              ...h,
+              latest_comment: null,
+              latest_comment_details: null
+            };
+          }
+          return h;
+        }));
+        weekDataCacheRef.current = {};
+      }
+
       // Не сбрасываем commentValue — пользователь видит, что заметка сохранена
       await fetchHabits();
     } catch (error) {
@@ -2458,14 +2473,30 @@ const App = () => {
     if (!quantityModalData) return;
     const { habitId } = quantityModalData;
     try {
-      await storageService.clearComment(storageMode, habitId, {
-        headers: { 'X-CSRFToken': getCookie('csrftoken') },
-        credentials: 'include'
-      });
+      // 1. Мгновенно скрываем заметку около названия привычки в интерфейсе
+      setHabitsData(prevHabits => prevHabits.map(h => {
+        if (h.id === habitId) {
+          return {
+            ...h,
+            latest_comment: null,
+            latest_comment_details: null
+          };
+        }
+        return h;
+      }));
+
+      // 2. Сбрасываем кэш недель, чтобы при перелистывании старая заметка не всплывала
+      weekDataCacheRef.current = {};
+
       setCommentValue('');
       setShowQuantityModal(false);
       setQuantityModalData(null);
       setQuantityValue(null);
+
+      await storageService.clearComment(storageMode, habitId, {
+        headers: { 'X-CSRFToken': getCookie('csrftoken') },
+        credentials: 'include'
+      });
       await fetchHabits();
     } catch (error) {
       console.error('Error clearing note:', error);

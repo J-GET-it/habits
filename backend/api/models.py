@@ -291,7 +291,7 @@ class Date(models.Model):
         if not self.slug:
             self.slug = unique_slugify(self, slugify(self.name))
         if self.comment and self.comment.strip():
-            if self.habit.dismissed_comment_date and self.habit_date >= self.habit.dismissed_comment_date:
+            if self.habit.dismissed_comment_date and self.habit_date > self.habit.dismissed_comment_date:
                 self.habit.dismissed_comment_date = None
                 self.habit.save(update_fields=['dismissed_comment_date'])
         super().save(*args, **kwargs)

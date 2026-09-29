@@ -1800,6 +1800,13 @@ class HabitViewSet(viewsets.ModelViewSet):
                     date_entry.quantity = quantity
                     if comment is not None:
                         date_entry.comment = comment
+                        if str(comment).strip():
+                            if habit.dismissed_comment_date:
+                                habit.dismissed_comment_date = None
+                                habit.save(update_fields=['dismissed_comment_date'])
+                        else:
+                            habit.dismissed_comment_date = max(habit_date, date.today())
+                            habit.save(update_fields=['dismissed_comment_date'])
                     date_entry.save()
             else:
                 if is_done or comment or (quantity is not None):
@@ -1813,6 +1820,9 @@ class HabitViewSet(viewsets.ModelViewSet):
                         quantity=quantity,
                         comment=comment
                     )
+                    if comment and str(comment).strip() and habit.dismissed_comment_date:
+                        habit.dismissed_comment_date = None
+                        habit.save(update_fields=['dismissed_comment_date'])
                 else:
                     return Response({'status': 'nothing to do'})
 
@@ -1850,11 +1860,13 @@ class HabitViewSet(viewsets.ModelViewSet):
                 comment__isnull=False
             ).exclude(comment__exact='').order_by('-habit_date', '-id').first()
 
-            if latest_entry:
-                habit.dismissed_comment_date = latest_entry.habit_date
-                habit.save(update_fields=['dismissed_comment_date'])
-                return Response({'status': 'cleared'})
-            return Response({'status': 'no_comment'})
+            target_date = date.today()
+            if latest_entry and latest_entry.habit_date > target_date:
+                target_date = latest_entry.habit_date
+
+            habit.dismissed_comment_date = target_date
+            habit.save(update_fields=['dismissed_comment_date'])
+            return Response({'status': 'cleared'})
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 

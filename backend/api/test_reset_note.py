@@ -123,3 +123,75 @@ class ResetNoteBehaviorTest(TestCase):
         # Отредактированная заметка снова отображается
         res2 = self.client.get('/api/v1/habits/weekly_status/?date=2026-09-22')
         self.assertEqual(res2.data[0]['latest_comment'], 'Отредактированный текст')
+
+    def test_toggling_done_does_not_unhide_dismissed_note(self):
+        """
+        Проверка критического бага:
+        После сброса заметки, если пользователь кликает чекбокс (отмечает/снимает выполнение)
+        на той же дате или другой дате без изменения заметки, скрытая заметка НЕ должна снова всплывать!
+        """
+        Date.objects.create(
+            user=self.profile,
+            habit=self.habit,
+            habit_date=date(2026, 9, 22),
+            is_done=True,
+            comment='Скрываемая заметка 413'
+        )
+
+        # Сбрасываем заметку
+        res_clear = self.client.post('/api/v1/habits/clear_comment/', {'habit_id': self.habit.id}, format='json')
+        self.assertEqual(res_clear.status_code, status.HTTP_200_OK)
+
+        res_check1 = self.client.get('/api/v1/habits/weekly_status/?date=2026-09-22')
+        self.assertIsNone(res_check1.data[0]['latest_comment'])
+
+        # Пользователь переключает статус выполнения (is_done=False) без передачи comment
+        self.client.post('/api/v1/habits/update_status/', {
+            'habit_id': self.habit.id,
+            'date': '2026-09-22',
+            'is_done': False
+        }, format='json')
+
+        res_check2 = self.client.get('/api/v1/habits/weekly_status/?date=2026-09-22')
+        self.assertIsNone(res_check2.data[0]['latest_comment'], 'После снятия выполнения скрытая заметка не должна появиться!')
+
+        # Пользователь снова отмечает выполнение (is_done=True) без передачи comment
+        self.client.post('/api/v1/habits/update_status/', {
+            'habit_id': self.habit.id,
+            'date': '2026-09-22',
+            'is_done': True
+        }, format='json')
+
+        res_check3 = self.client.get('/api/v1/habits/weekly_status/?date=2026-09-22')
+        self.assertIsNone(res_check3.data[0]['latest_comment'], 'После повторной отметки скрытая заметка не должна появиться!')
+
+    def test_clearing_comment_via_empty_string_does_not_leak_old_comment(self):
+        """
+        Если в истории есть старая заметка, а текущую заметку пользователь очистил (стер текст в модалке),
+        старая заметка НЕ должна появиться на главном экране.
+        """
+        Date.objects.create(
+            user=self.profile,
+            habit=self.habit,
+            habit_date=date(2026, 9, 15),
+            is_done=True,
+            comment='Очень старая заметка'
+        )
+        Date.objects.create(
+            user=self.profile,
+            habit=self.habit,
+            habit_date=date(2026, 9, 22),
+            is_done=True,
+            comment='Свежая заметка'
+        )
+
+        # Очищаем свежую заметку через пустую строку (стерли текст в textarea)
+        self.client.post('/api/v1/habits/update_status/', {
+            'habit_id': self.habit.id,
+            'date': '2026-09-22',
+            'is_done': True,
+            'comment': ''
+        }, format='json')
+
+        res = self.client.get('/api/v1/habits/weekly_status/?date=2026-09-22')
+        self.assertIsNone(res.data[0]['latest_comment'], 'Старая заметка не должна всплывать при очистке текущей!')
