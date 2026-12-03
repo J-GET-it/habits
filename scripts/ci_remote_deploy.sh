@@ -40,11 +40,11 @@ python manage.py collectstatic --noinput
 echo "      ✓ backend OK"
 
 echo "[3/5] Restart Gunicorn..."
-if systemctl list-unit-files | grep -q '^habits-gunicorn\.service'; then
+if systemctl cat habits-gunicorn.service >/dev/null 2>&1; then
   systemctl restart habits-gunicorn
   systemctl is-active --quiet habits-gunicorn
   echo "      ✓ habits-gunicorn"
-elif systemctl list-unit-files | grep -q '^habits\.service'; then
+elif systemctl cat habits.service >/dev/null 2>&1; then
   systemctl restart habits
   systemctl is-active --quiet habits
   echo "      ✓ habits"
