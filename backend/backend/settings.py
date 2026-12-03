@@ -133,10 +133,7 @@ USE_TZ = True
 STATIC_URL = '/static/'
 
 # Директории где Django ищет static файлы во время разработки
-STATICFILES_DIRS = [
-    BASE_DIR / 'static',
-    BASE_DIR / 'assets',
-]
+STATICFILES_DIRS = [p for p in (BASE_DIR / 'static', BASE_DIR / 'assets') if p.is_dir()]
 
 # Директория куда собираются static файлы для продакшн
 STATIC_ROOT = BASE_DIR / 'staticfiles'

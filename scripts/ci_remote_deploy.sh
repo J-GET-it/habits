@@ -33,9 +33,9 @@ echo "[2/5] Python deps + migrate + collectstatic..."
 cd "$BACKEND_DIR"
 # shellcheck disable=SC1090
 source "$VENV_ACTIVATE"
+mkdir -p static assets
 pip install -r ../requirements.txt --quiet
 python manage.py migrate --noinput
-mkdir -p static assets
 python manage.py collectstatic --noinput
 echo "      ✓ backend OK"
 

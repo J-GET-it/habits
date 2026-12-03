@@ -6,7 +6,8 @@ from django.db import migrations
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('api', '0027_merge_20260715_1656'),
+        # Бывший parent 0027_merge_20260715_1656 отсутствовал в репо (остался только на сервере).
+        # Для согласованного графа опираемся на реальную цепочку миграций.
         ('api', '0028_remindersettings_last_sent_date_and_more'),
     ]
 
