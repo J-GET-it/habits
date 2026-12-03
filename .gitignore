@@ -84,6 +84,12 @@ celerybeat-schedule
 # dotenv
 .env
 
+# CI/CD deploy keys (never commit)
+artifacts/deploy_key
+artifacts/deploy_key.pub
+**/deploy_key
+**/deploy_key.pub
+
 # virtualenv
 .venv
 venv/
