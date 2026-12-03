@@ -8,7 +8,6 @@ import DrumPicker from './components/DrumPicker';
 import translations from './translations';
 import storageService from './storageService';
 import HabitCounts from './components/HabitCounts';
-import HandshakeMeme from './components/HandshakeMeme';
 import QuarterlyHeatmap from './components/QuarterlyHeatmap';
 
 
@@ -91,7 +90,6 @@ const App = () => {
   const [newCategoryName, setNewCategoryName] = useState('');
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
-  const [showHandshakeMeme, setShowHandshakeMeme] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState(null);
   const [editingCategoryValue, setEditingCategoryValue] = useState('');
   const [expandedCategoryId, setExpandedCategoryId] = useState(null);
@@ -1178,7 +1176,9 @@ const App = () => {
 
   const changeModalDate = (direction) => {
     if (!quantityModalData) return;
-    const currentDate = new Date(quantityModalData.dayDate);
+    // Парсим YYYY-MM-DD как локальную дату (не UTC-полночь)
+    const [y, m, d] = quantityModalData.dayDate.split('-').map(Number);
+    const currentDate = new Date(y, m - 1, d);
     const newDate = new Date(currentDate);
     newDate.setDate(currentDate.getDate() + (direction === 'right' ? -1 : 1));
     const newDateStr = newDate.toLocaleDateString('en-CA');
@@ -1947,7 +1947,6 @@ const App = () => {
       setNewCategoryName('');
       setShowAddCategory(false);
       setShowCreateCategoryModal(false);
-      setShowHandshakeMeme(true); // 🤜🤛 Easter egg!
       await fetchCategories();
       if (showEditModal && editingHabit) {
         setEditingHabit({ ...editingHabit, category: newCat.id.toString() });
@@ -2171,22 +2170,25 @@ const App = () => {
       effectiveQuantity = null; // Ensure it stays null for "≤1" state
     }
 
-    // Optimistic update
+    // Optimistic update (добавляем день, если его ещё нет в statuses)
     const updatedHabits = habitsData.map(habit => {
-      if (habit.id === habitId) {
-        return {
-          ...habit,
-          statuses: habit.statuses.map(status =>
-            status.date === dayDate ? {
-              ...status,
-              is_done: isMarkingDone,
-              is_restored: isPastDate && isMarkingDone,
-              quantity: isMarkingDone ? effectiveQuantity : null
-            } : status
-          )
-        };
-      }
-      return habit;
+      if (habit.id !== habitId) return habit;
+      const statuses = habit.statuses || [];
+      const exists = statuses.some(status => status.date === dayDate);
+      const nextStatus = {
+        date: dayDate,
+        is_done: isMarkingDone,
+        is_restored: isPastDate && isMarkingDone,
+        quantity: isMarkingDone ? effectiveQuantity : null
+      };
+      return {
+        ...habit,
+        statuses: exists
+          ? statuses.map(status =>
+              status.date === dayDate ? { ...status, ...nextStatus } : status
+            )
+          : [...statuses, nextStatus]
+      };
     });
     setHabitsData(updatedHabits);
 
@@ -2655,7 +2657,6 @@ const App = () => {
       setNewHabitUseTarget(false);
       setNewHabitEntireMonth(true);
       setShowCreateModal(false);
-      setShowHandshakeMeme(true); // 🤜🤛 Easter egg!
 
       // Refresh habits list
       await fetchHabits();
@@ -4971,11 +4972,6 @@ const App = () => {
           />
           <div className="lightbox-hint-text">{t('swipeDownToClose')}</div>        </div>
 
-      )}
-
-      {/* Easter egg: 67 handshake мем при создании привычки/категории */}
-      {showHandshakeMeme && (
-        <HandshakeMeme onDone={() => setShowHandshakeMeme(false)} />
       )}
 
     </div>

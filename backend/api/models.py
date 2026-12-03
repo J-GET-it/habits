@@ -8,7 +8,12 @@ def unique_slugify(instance, slug):
     model = instance.__class__
     unique_slug = slug
     num = 1
-    while model.objects.filter(slug=unique_slug).exclude(id=instance.id).exists():
+    # Для Habit/Category уникальность slug в рамках пользователя
+    qs = model.objects.all()
+    user = getattr(instance, 'user', None)
+    if user is not None and 'user' in [f.name for f in model._meta.fields]:
+        qs = qs.filter(user=user)
+    while qs.filter(slug=unique_slug).exclude(id=instance.id).exists():
         unique_slug = f'{slug}-{num}'
         num += 1
     return unique_slug
@@ -147,7 +152,6 @@ class Habit(models.Model):
     )
 
     slug = models.SlugField(
-        unique=True,
         verbose_name="Слаг",
         max_length=100,
         blank=True,
@@ -225,6 +229,7 @@ class Habit(models.Model):
         verbose_name = "Привычка"
         verbose_name_plural = "Привычки"
         ordering = ['order']
+        unique_together = (('user', 'slug'),)
 
 
 class Date(models.Model):

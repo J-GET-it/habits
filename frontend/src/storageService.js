@@ -311,8 +311,19 @@ const storageService = {
     } else {
       const categories = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.CATEGORIES) || '[]');
       const category = categories.find(c => c.id === id);
-      if (category) category.is_archived = !category.is_archived;
-      localStorage.setItem(LOCAL_STORAGE_KEYS.CATEGORIES, JSON.stringify(categories));
+      if (category) {
+        const nextArchived = !category.is_archived;
+        category.is_archived = nextArchived;
+        localStorage.setItem(LOCAL_STORAGE_KEYS.CATEGORIES, JSON.stringify(categories));
+        // Каскад как на бэкенде: архивируем/разархивируем привычки категории
+        const habits = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.HABITS) || '[]');
+        habits.forEach(h => {
+          if (h.category === id || String(h.category) === String(id)) {
+            h.is_archived = nextArchived;
+          }
+        });
+        localStorage.setItem(LOCAL_STORAGE_KEYS.HABITS, JSON.stringify(habits));
+      }
       return category;
     }
   },
@@ -526,13 +537,20 @@ const storageService = {
       return response.json();
     } else {
       const statuses = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.STATUSES) || '[]');
-      const { habit_id, date, is_done, is_restored, quantity, comment } = statusData;
+      const { habit_id, date, is_done, is_restored, comment } = statusData;
+      const quantityProvided = Object.prototype.hasOwnProperty.call(statusData, 'quantity');
       
       let statusIndex = statuses.findIndex(s => s.habit === habit_id && s.date === date);
       let status;
       
       if (statusIndex !== -1) {
-        statuses[statusIndex] = { ...statuses[statusIndex], is_done, is_restored, quantity, comment };
+        statuses[statusIndex] = {
+          ...statuses[statusIndex],
+          is_done,
+          is_restored,
+          ...(quantityProvided ? { quantity: statusData.quantity } : {}),
+          ...(comment !== undefined ? { comment } : {}),
+        };
         status = statuses[statusIndex];
       } else {
         status = {
@@ -541,7 +559,7 @@ const storageService = {
           date,
           is_done,
           is_restored,
-          quantity,
+          quantity: quantityProvided ? statusData.quantity : null,
           comment
         };
         statuses.push(status);

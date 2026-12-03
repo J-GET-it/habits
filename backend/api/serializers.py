@@ -54,19 +54,24 @@ class HabitSerializer(serializers.ModelSerializer):
 class UserAllSerializer(serializers.ModelSerializer):
     class Meta:
         model = UserAll
-        fields = '__all__'
+        fields = ('id', 'name', 'age', 'date_of_birth', 'profile_photo', 'slug')
+        read_only_fields = ('id', 'slug')
 
 
 class DateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Date
-        fields = '__all__'  # Includes quantity field
-        read_only_fields = ('id', 'slug', 'name')
+        fields = (
+            'id', 'user', 'habit', 'habit_date', 'name', 'slug',
+            'is_done', 'is_restored', 'quantity', 'comment', 'photo',
+        )
+        read_only_fields = ('id', 'slug', 'name', 'user', 'habit')
 
 class AchievementSerializer(serializers.ModelSerializer):
     class Meta:
         model = Achievement
-        fields = '__all__'
+        fields = ('id', 'name', 'slug')
+        read_only_fields = ('id',)
 
 
 # Authentication serializers
@@ -91,6 +96,13 @@ class UserSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("Возраст должен быть числом.")
         return value
 
+    def to_representation(self, instance):
+        UserAll.objects.get_or_create(
+            auth_user=instance,
+            defaults={'name': instance.username, 'age': ''}
+        )
+        return super().to_representation(instance)
+
     def update(self, instance, validated_data):
         profile_data = validated_data.pop('user_profile', {})
         age = profile_data.get('age')
@@ -102,15 +114,18 @@ class UserSerializer(serializers.ModelSerializer):
             setattr(instance, attr, value)
         instance.save()
 
-        # Update UserAll model
-        profile = instance.user_profile
+        # Update UserAll model (create if missing after legacy registrations)
+        profile, _ = UserAll.objects.get_or_create(
+            auth_user=instance,
+            defaults={'name': instance.username, 'age': ''}
+        )
         if age is not None:
             profile.age = age
         if date_of_birth is not None:
             profile.date_of_birth = date_of_birth
         if profile_photo is not None:
             profile.profile_photo = profile_photo
-        profile.name = instance.username # Keep sync if needed
+        profile.name = instance.username
         profile.save()
 
         return instance
@@ -149,6 +164,10 @@ class RegisterSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         validated_data.pop('password2')
         user = User.objects.create_user(**validated_data)
+        UserAll.objects.get_or_create(
+            auth_user=user,
+            defaults={'name': user.username, 'age': ''}
+        )
         return user
 
 

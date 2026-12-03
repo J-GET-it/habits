@@ -1,9 +1,12 @@
 from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from django.conf import settings as django_settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
 from django.db.models import Case, F, IntegerField, Max, Min, Q, Sum, Value, When
-from django.http import HttpResponse
+from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -22,6 +25,30 @@ from .serializers import (
 )
 
 
+def get_user_profile(user):
+    profile, _ = UserAll.objects.get_or_create(
+        auth_user=user,
+        defaults={'name': user.username, 'age': ''}
+    )
+    return profile
+
+
+def get_user_today(user_profile):
+    """«Сегодня» в часовом поясе пользователя (ReminderSettings.time_zone)."""
+    tz_name = 'Europe/Moscow'
+    try:
+        rs = ReminderSettings.objects.filter(user=user_profile).only('time_zone').first()
+        if rs and rs.time_zone:
+            tz_name = rs.time_zone
+    except Exception:
+        pass
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = ZoneInfo('Europe/Moscow')
+    return datetime.now(tz).date()
+
+
 class AchievementViewSet(viewsets.ModelViewSet):
     queryset = Achievement.objects.all()
     serializer_class = AchievementSerializer
@@ -30,6 +57,15 @@ class AchievementViewSet(viewsets.ModelViewSet):
     @method_decorator(ensure_csrf_cookie)
     def dispatch(self, *args, **kwargs):
         return super().dispatch(*args, **kwargs)
+
+    def get_queryset(self):
+        user_profile = get_user_profile(self.request.user)
+        return Achievement.objects.filter(user=user_profile)
+
+    def perform_create(self, serializer):
+        user_profile = get_user_profile(self.request.user)
+        achievement = serializer.save()
+        achievement.user.add(user_profile)
 
 
 class CategoryViewSet(viewsets.ModelViewSet):
@@ -108,20 +144,21 @@ class CategoryViewSet(viewsets.ModelViewSet):
 @permission_classes([IsAuthenticated])
 @ensure_csrf_cookie
 def dates_list(request):
-    print(f"DEBUG: dates_list method={request.method} user={request.user}")
-    user_profile, _ = UserAll.objects.get_or_create(
-        auth_user=request.user,
-        defaults={'name': request.user.username, 'age': ''}
-    )
+    user_profile = get_user_profile(request.user)
     
     if request.method == 'POST':
-        # Add user to request data
-        data = request.data.copy()
-        data['user'] = user_profile.id
-            
-        serializer = DateSerializer(data=data)
+        habit_id = request.data.get('habit')
+        if not habit_id:
+            return Response({'habit': ['Обязательное поле.']}, status=status.HTTP_400_BAD_REQUEST)
+        habit = Habit.objects.filter(id=habit_id, user=user_profile).first()
+        if not habit:
+            return Response(
+                {'habit': ['Привычка не найдена или принадлежит другому пользователю.']},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        serializer = DateSerializer(data=request.data)
         if serializer.is_valid():
-            serializer.save()
+            serializer.save(user=user_profile, habit=habit)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     
@@ -419,9 +456,9 @@ class HabitViewSet(viewsets.ModelViewSet):
                 try:
                     reference_date = datetime.strptime(date_param, '%Y-%m-%d').date()
                 except ValueError:
-                    reference_date = date.today()
+                    reference_date = get_user_today(user_profile)
             else:
-                reference_date = date.today()
+                reference_date = get_user_today(user_profile)
                 
             days_since_monday = reference_date.weekday()
             start_date = reference_date - timedelta(days=days_since_monday)
@@ -462,7 +499,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                     prev_sat = start_date - timedelta(days=2)
                     prev_fri = start_date - timedelta(days=3)
 
-                    today_dt = date.today()
+                    today_dt = get_user_today(user_profile)
                     is_streak_active_today = None # Lazy evaluation cache
 
                     if prev_sun > today_dt:
@@ -703,7 +740,7 @@ class HabitViewSet(viewsets.ModelViewSet):
             print(f"CRITICAL ERROR in weekly_status: {e}")
             traceback.print_exc()
             return Response(
-                {"error": str(e), "detail": traceback.format_exc()}, 
+                {"error": "Внутренняя ошибка сервера"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -1019,9 +1056,9 @@ class HabitViewSet(viewsets.ModelViewSet):
                 try:
                     today = datetime.strptime(date_param, '%Y-%m-%d').date()
                 except ValueError:
-                    today = date.today()
+                    today = get_user_today(user_profile)
             else:
-                today = date.today()
+                today = get_user_today(user_profile)
 
             period = request.query_params.get('period', None)
             label = ''  # Default, overridden per-period below
@@ -1138,11 +1175,10 @@ class HabitViewSet(viewsets.ModelViewSet):
                         extra_quantity
                     )
 
-                    # Count habits that existed by this date
+                    # Count habits that existed by this date (без «вечного» null-created_at)
                     habit_count = habits.filter(
                         Q(start_date__isnull=False, start_date__lte=current_date) |
-                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=current_date) |
-                        Q(start_date__isnull=True, created_at__isnull=True)
+                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=current_date)
                     ).count()
                     
                     # Streak count for this day
@@ -1189,8 +1225,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                     days_in_period = (period_end - current_date).days + 1
                     habit_count = habits.filter(
                         Q(start_date__isnull=False, start_date__lte=period_end) |
-                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=period_end) |
-                        Q(start_date__isnull=True, created_at__isnull=True)
+                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=period_end)
                     ).count()
                     
                     # Streak count for this week (total marks across all habits)
@@ -1248,8 +1283,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                     days_in_period = (period_end - current_date).days + 1
                     habit_count = habits.filter(
                         Q(start_date__isnull=False, start_date__lte=period_end) |
-                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=period_end) |
-                        Q(start_date__isnull=True, created_at__isnull=True)
+                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=period_end)
                     ).count()
                     
                     months_ru = {
@@ -1301,8 +1335,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                     days_in_period = (period_end - current_date).days + 1
                     habit_count = habits.filter(
                         Q(start_date__isnull=False, start_date__lte=period_end) |
-                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=period_end) |
-                        Q(start_date__isnull=True, created_at__isnull=True)
+                        Q(start_date__isnull=True, created_at__isnull=False, created_at__lte=period_end)
                     ).count()
                     
                     # Streak count for this year
@@ -1336,7 +1369,7 @@ class HabitViewSet(viewsets.ModelViewSet):
             print(f"CRITICAL ERROR in daily_statistics: {e}")
             traceback.print_exc()
             return Response(
-                {"error": str(e), "detail": traceback.format_exc()}, 
+                {"error": "Внутренняя ошибка сервера"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -1377,7 +1410,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                 is_done=True,
             ).aggregate(Min('habit_date'))['habit_date__min']
 
-            today = date.today()
+            today = get_user_today(user_profile)
 
             # Pick the earliest of the two (habit start_date vs first real entry)
             candidates = [d for d in [habit_start, earliest_done] if d is not None]
@@ -1675,7 +1708,7 @@ class HabitViewSet(viewsets.ModelViewSet):
             effective_start = habit.start_date or first_done_date
 
             if effective_start:
-                today_dt = date.today()
+                today_dt = get_user_today(user_profile)
                 alltime_days_total = max(0, (today_dt - effective_start).days + 1)
                 alltime_days_done = Date.objects.filter(
                     user=user_profile,
@@ -1786,6 +1819,7 @@ class HabitViewSet(viewsets.ModelViewSet):
 
             # Try to find existing entry
             date_entry = Date.objects.filter(user=user_profile, habit=habit, habit_date=habit_date).first()
+            quantity_provided = 'quantity' in data
 
             if date_entry:
                 if not is_done and not date_entry.comment and not date_entry.photo:
@@ -1796,8 +1830,9 @@ class HabitViewSet(viewsets.ModelViewSet):
                     # Update existing
                     date_entry.is_done = is_done
                     date_entry.is_restored = is_restored
-                    # Explicitly update quantity even if it is None (to allow clearing)
-                    date_entry.quantity = quantity
+                    # Обновлять quantity только если клиент явно передал поле
+                    if quantity_provided:
+                        date_entry.quantity = quantity
                     if comment is not None:
                         date_entry.comment = comment
                         if str(comment).strip():
@@ -1805,7 +1840,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                                 habit.dismissed_comment_date = None
                                 habit.save(update_fields=['dismissed_comment_date'])
                         else:
-                            habit.dismissed_comment_date = max(habit_date, date.today())
+                            habit.dismissed_comment_date = max(habit_date, get_user_today(user_profile))
                             habit.save(update_fields=['dismissed_comment_date'])
                     date_entry.save()
             else:
@@ -1817,7 +1852,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                         habit_date=habit_date,
                         is_done=is_done,
                         is_restored=is_restored,
-                        quantity=quantity,
+                        quantity=quantity if quantity_provided else None,
                         comment=comment
                     )
                     if comment and str(comment).strip() and habit.dismissed_comment_date:
@@ -1860,7 +1895,7 @@ class HabitViewSet(viewsets.ModelViewSet):
                 comment__isnull=False
             ).exclude(comment__exact='').order_by('-habit_date', '-id').first()
 
-            target_date = date.today()
+            target_date = get_user_today(user_profile)
             if latest_entry and latest_entry.habit_date > target_date:
                 target_date = latest_entry.habit_date
 
@@ -1874,27 +1909,13 @@ class HabitViewSet(viewsets.ModelViewSet):
 @permission_classes([IsAuthenticated])
 @ensure_csrf_cookie
 def api_dates_detail(request, pk):
-    print(f"DEBUG: api_dates_detail pk={pk} method={request.method} user={request.user}")
-    # Ensure user profile exists
-    user_profile, _ = UserAll.objects.get_or_create(
-        auth_user=request.user,
-        defaults={'name': request.user.username, 'age': ''}
-    )
-    
-    post = get_object_or_404(Date, id=pk)
-    
-    # Check ownership
-    if post.user != user_profile:
-        print(f"DEBUG: Ownership mismatch! post.user={post.user.id} user_profile={user_profile.id}")
-        return Response(
-            {"detail": "У вас нет прав для изменения этой записи."}, 
-            status=status.HTTP_403_FORBIDDEN
-        )
+    user_profile = get_user_profile(request.user)
+    post = get_object_or_404(Date, id=pk, user=user_profile)
     
     if request.method == 'PUT' or request.method == 'PATCH':
         serializer = DateSerializer(post, data=request.data, partial=True)
         if serializer.is_valid():
-            serializer.save()
+            serializer.save(user=user_profile, habit=post.habit)
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     elif request.method == 'DELETE':
@@ -1906,21 +1927,29 @@ def api_dates_detail(request, pk):
 
 
 @api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
 def userall_list(request):
+    """Только свой профиль. Создание чужих профилей запрещено."""
+    user_profile = get_user_profile(request.user)
     if request.method == 'POST':
-        serializer = UserAllSerializer(data=request.data)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    usersall = UserAll.objects.all()
-    serializer = UserAllSerializer(usersall, many=True)
-    return Response(serializer.data)
+        return Response(
+            {'detail': 'Создание профилей через этот endpoint отключено. Используйте /api/auth/register/.'},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED
+        )
+    serializer = UserAllSerializer(user_profile)
+    return Response([serializer.data])
 
 
 @api_view(['GET', 'PUT', 'PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
 def api_userall_detail(request, pk):
-    post = get_object_or_404(UserAll, id=pk)
+    user_profile = get_user_profile(request.user)
+    if user_profile.id != pk:
+        return Response(
+            {'detail': 'Нет доступа к чужому профилю.'},
+            status=status.HTTP_403_FORBIDDEN
+        )
+    post = user_profile
     if request.method == 'PUT' or request.method == 'PATCH':
         serializer = UserAllSerializer(post, data=request.data, partial=True)
         if serializer.is_valid():
@@ -1928,8 +1957,10 @@ def api_userall_detail(request, pk):
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     elif request.method == 'DELETE':
-        post.delete()
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(
+            {'detail': 'Удаление профиля через API отключено.'},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED
+        )
     serializer = UserAllSerializer(post)
     return Response(serializer.data)
 
@@ -2002,21 +2033,17 @@ class LogoutView(APIView):
 
 class CurrentUserView(APIView):
     """Получение и обновление данных текущего пользователя"""
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     @method_decorator(ensure_csrf_cookie)
     def dispatch(self, *args, **kwargs):
         return super().dispatch(*args, **kwargs)
 
     def get(self, request):
-        if not request.user.is_authenticated:
-            return Response({'detail': 'Not authenticated'}, status=status.HTTP_401_UNAUTHORIZED)
         serializer = UserSerializer(request.user)
         return Response(serializer.data)
 
     def patch(self, request):
-        if not request.user.is_authenticated:
-            return Response({'detail': 'Not authenticated'}, status=status.HTTP_401_UNAUTHORIZED)
         serializer = UserSerializer(request.user, data=request.data, partial=True)
         if serializer.is_valid():
             serializer.save()
@@ -2074,4 +2101,59 @@ def subscribe_push(request):
 def vapid_public_key(request):
     from django.conf import settings
     return Response({'publicKey': settings.VAPID_PUBLIC_KEY})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def serve_protected_media(request, path):
+    """
+    Отдаёт media только владельцу: profile_photos и habit_photos.
+    В продакшене nginx должен проксировать /media/ на этот view.
+    """
+    # Нормализация пути — запрет path traversal
+    safe_path = Path(path)
+    if '..' in safe_path.parts or safe_path.is_absolute():
+        raise Http404()
+
+    full_path = Path(django_settings.MEDIA_ROOT) / safe_path
+    try:
+        full_path = full_path.resolve(strict=True)
+        media_root = Path(django_settings.MEDIA_ROOT).resolve()
+        full_path.relative_to(media_root)
+    except (FileNotFoundError, ValueError):
+        raise Http404()
+
+    user_profile = get_user_profile(request.user)
+    rel = safe_path.as_posix()
+
+    allowed = False
+    if rel.startswith('profile_photos/'):
+        allowed = bool(
+            user_profile.profile_photo
+            and user_profile.profile_photo.name.replace('\\', '/') == rel
+        )
+    elif rel.startswith('habit_photos/'):
+        allowed = Date.objects.filter(
+            user=user_profile,
+            photo=rel
+        ).exists() or Date.objects.filter(
+            user=user_profile,
+            photo__endswith=safe_path.name
+        ).exists()
+
+    if not allowed and not request.user.is_staff:
+        raise Http404()
+
+    content_type = None
+    suffix = full_path.suffix.lower()
+    if suffix in ('.jpg', '.jpeg'):
+        content_type = 'image/jpeg'
+    elif suffix == '.png':
+        content_type = 'image/png'
+    elif suffix == '.webp':
+        content_type = 'image/webp'
+    elif suffix == '.gif':
+        content_type = 'image/gif'
+
+    return FileResponse(open(full_path, 'rb'), content_type=content_type)
 
